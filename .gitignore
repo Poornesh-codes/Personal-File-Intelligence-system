@@ -19,3 +19,7 @@ Thumbs.db
 # Uploads
 uploads/
 backend/uploads/
+
+# Local planning and notes
+next implementations.md
+next-implementations.md

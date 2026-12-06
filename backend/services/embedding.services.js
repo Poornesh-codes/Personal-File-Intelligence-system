@@ -32,6 +32,28 @@ function cosineSimilarity(vecA, vecB) {
 }
 
 /**
+ * Computes average centroid vector from a list of vectors.
+ */
+function averageVectors(vectors) {
+  if (!Array.isArray(vectors) || vectors.length === 0) return null;
+  const dim = vectors[0].length;
+  const avg = new Array(dim).fill(0);
+
+  for (const vec of vectors) {
+    if (!vec || vec.length !== dim) continue;
+    for (let i = 0; i < dim; i++) {
+      avg[i] += vec[i];
+    }
+  }
+
+  for (let i = 0; i < dim; i++) {
+    avg[i] /= vectors.length;
+  }
+
+  return avg;
+}
+
+/**
  * Generates an embedding for a single text string.
  * @param {string} text
  * @returns {Promise<number[]>}
@@ -130,4 +152,5 @@ module.exports = {
   generateEmbedding,
   generateBatchEmbeddings,
   cosineSimilarity,
+  averageVectors
 };

@@ -27,14 +27,41 @@ function fileKind(fileType = "", name = "") {
   return "FILE";
 }
 
-export default function DocumentPreviewModal({ document, onClose, onDownload }) {
+export default function DocumentPreviewModal({ document, onClose, onDownload, onSelectDoc }) {
   const [blobUrl, setBlobUrl] = useState(null);
   const [textContent, setTextContent] = useState("");
   const [loading, setLoading] = useState(true);
   const [previewError, setPreviewError] = useState("");
+  const [recommendations, setRecommendations] = useState([]);
+  const [loadingRecs, setLoadingRecs] = useState(false);
 
   const kind = fileKind(document.fileType, document.originalName);
   const token = localStorage.getItem("token");
+
+  // Fetch similar document recommendations
+  useEffect(() => {
+    let isSubscribed = true;
+
+    async function fetchRecommendations() {
+      setLoadingRecs(true);
+      try {
+        const res = await fetch(`${API_URL}/api/documents/${document._id}/similar`, {
+          headers: { Authorization: `Bearer ${token}` }
+        });
+        const data = await res.json();
+        if (isSubscribed && Array.isArray(data.recommendations)) {
+          setRecommendations(data.recommendations);
+        }
+      } catch (err) {
+        console.warn("Could not load recommendations:", err);
+      } finally {
+        if (isSubscribed) setLoadingRecs(false);
+      }
+    }
+
+    fetchRecommendations();
+    return () => { isSubscribed = false; };
+  }, [document._id, token]);
 
   useEffect(() => {
     let active = true;
@@ -194,6 +221,38 @@ export default function DocumentPreviewModal({ document, onClose, onDownload }) 
             </div>
           )}
         </main>
+
+        {recommendations.length > 0 && (
+          <aside className="fm-preview-recommendations">
+            <div className="fm-recommendations-header">
+              <span className="fm-recommendations-title">✦ Related Documents</span>
+              <small>Based on conceptual content similarity</small>
+            </div>
+            <div className="fm-recommendations-list">
+              {recommendations.map((rec) => {
+                const recDoc = rec.document;
+                const recKind = fileKind(recDoc.fileType, recDoc.originalName);
+                return (
+                  <div
+                    key={recDoc._id}
+                    className="fm-recommendation-card"
+                    onClick={() => onSelectDoc && onSelectDoc(recDoc)}
+                    title={`Click to view ${recDoc.originalName}`}
+                  >
+                    <span className={`fm-file-type fm-file-type-${recKind.toLowerCase()}`}>
+                      {recKind}
+                    </span>
+                    <div className="fm-rec-info">
+                      <strong title={recDoc.originalName}>{recDoc.originalName}</strong>
+                      <span>{rec.reason || `${rec.matchPercent}% match`}</span>
+                    </div>
+                    <span className="fm-rec-score">{rec.matchPercent}%</span>
+                  </div>
+                );
+              })}
+            </div>
+          </aside>
+        )}
       </div>
     </div>
   );

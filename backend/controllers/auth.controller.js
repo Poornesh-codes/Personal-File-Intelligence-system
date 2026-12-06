@@ -3,19 +3,30 @@ const User = require("../models/User");
 const jwt = require("jsonwebtoken");
 const register = async (req, res) => {
   try {
-    console.log("Request body:", req.body);
-
     const { name, email, password } = req.body || {};
 
     // check the fields
-    if (!name || !email || !password) {
+    if (!name || !email || !password || typeof name !== "string" || typeof email !== "string" || typeof password !== "string") {
       return res.status(400).json({
         message: "Name, email and password are required"
       });
     }
 
+    const trimmedEmail = email.trim().toLowerCase();
+    if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(trimmedEmail)) {
+      return res.status(400).json({
+        message: "Please provide a valid email address"
+      });
+    }
+
+    if (password.length < 6) {
+      return res.status(400).json({
+        message: "Password must be at least 6 characters long"
+      });
+    }
+
     // 2. Checks if already exist
-    const existingUser = await User.findOne({ email });
+    const existingUser = await User.findOne({ email: trimmedEmail });
 
     if (existingUser) {
       return res.status(409).json({
@@ -28,8 +39,8 @@ const register = async (req, res) => {
 
     //  Create the user
     const user = await User.create({
-      name,
-      email,
+      name: name.trim(),
+      email: trimmedEmail,
       password: hashedPassword
     });
 
@@ -55,13 +66,14 @@ const login = async (req, res) => {
   try {
     const { email, password } = req.body || {};
 
-    if (!email || !password) {
+    if (!email || !password || typeof email !== "string" || typeof password !== "string") {
       return res.status(400).json({
         message: "Email and password are required"
       });
     }
 
-    const user = await User.findOne({ email });
+    const normalizedEmail = email.trim().toLowerCase();
+    const user = await User.findOne({ email: normalizedEmail });
 
     if (!user) {
       return res.status(401).json({

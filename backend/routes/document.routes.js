@@ -11,7 +11,8 @@ const {
     getDocumentSummary,
     updateDocumentTags,
     autoTagDocument,
-    getUserTags
+    getUserTags,
+    getSimilarDocuments
 } = require("../controllers/document.controller");
 const router = express.Router();
 
@@ -40,6 +41,11 @@ router.get(
     "/semantic-search",
     protect,
     semanticSearch
+);
+router.get(
+    "/:id/similar",
+    protect,
+    getSimilarDocuments
 );
 router.get(
     "/:id/summary",

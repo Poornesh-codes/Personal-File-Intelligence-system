@@ -1,18 +1,35 @@
 const path = require("path");
 const fs = require("fs");
+const mongoose = require("mongoose");
 
 const Document = require("../models/Document");
 const ChunkEmbedding = require("../models/ChunkEmbedding");
 const extractText = require("../services/textExtraction.services");
 const chunkText = require("../services/textChunking.services");
+const { validateFileSignature } = require("../utils/fileValidation");
 const {
     generateEmbedding,
     generateBatchEmbeddings,
-    cosineSimilarity
+    cosineSimilarity,
+    averageVectors
 } = require("../services/embedding.services");
 const { answerQuestionWithContext } = require("../services/qa.services");
 const { summarizeDocument } = require("../services/summarization.services");
 const { generateDocumentTags } = require("../services/tagging.services");
+
+function cleanupTempFile(filePath) {
+    if (filePath && fs.existsSync(filePath)) {
+        try {
+            fs.unlinkSync(filePath);
+        } catch (err) {
+            console.warn("Failed to clean up file:", err.message);
+        }
+    }
+}
+
+function isValidObjectId(id) {
+    return typeof id === "string" && mongoose.Types.ObjectId.isValid(id);
+}
 
 /* 
    UPLOAD DOCUMENT
@@ -27,6 +44,16 @@ const uploadDocument = async (req, res) => {
         }
 
         const file = req.file;
+
+        // Validate file signature (magic bytes) to reject spoofed or corrupted files
+        const sigCheck = validateFileSignature(file.path, file.originalname);
+        if (!sigCheck.valid) {
+            cleanupTempFile(file.path);
+            return res.status(400).json({
+                message: sigCheck.reason || "Invalid or corrupted file."
+            });
+        }
+
         let extractedText = "";
         let chunks = [];
 
@@ -86,9 +113,12 @@ const uploadDocument = async (req, res) => {
             document
         });
     } catch (error) {
+        if (req.file?.path) {
+            cleanupTempFile(req.file.path);
+        }
         console.error("Document upload error:", error.message);
         res.status(500).json({
-            message: "Server error"
+            message: "Server error during document upload"
         });
     }
 };
@@ -254,6 +284,10 @@ const semanticSearch = async (req, res) => {
 
 const getDocumentFile = async (req, res) => {
     try {
+        if (!isValidObjectId(req.params.id)) {
+            return res.status(400).json({ message: "Invalid document ID" });
+        }
+
         const document = await Document.findOne({
             _id: req.params.id,
             uploadedBy: req.user.id
@@ -266,6 +300,12 @@ const getDocumentFile = async (req, res) => {
         }
 
         const filePath = path.resolve(document.filePath);
+
+        if (!fs.existsSync(filePath)) {
+            return res.status(404).json({
+                message: "Document file is missing from storage"
+            });
+        }
 
         // Explicitly set Content-Type header if known so browser previews render appropriately
         if (document.fileType) {
@@ -298,6 +338,10 @@ const getDocumentFile = async (req, res) => {
 
 const deleteDocument = async (req, res) => {
     try {
+        if (!isValidObjectId(req.params.id)) {
+            return res.status(400).json({ message: "Invalid document ID" });
+        }
+
         const document = await Document.findOne({
             _id: req.params.id,
             uploadedBy: req.user.id
@@ -341,11 +385,15 @@ const deleteDocument = async (req, res) => {
 
 const askQuestion = async (req, res) => {
     try {
-        const question = (req.body.question || "").trim();
-        const documentId = req.body.documentId || null; // Optional: restrict Q&A to a specific document
+        const question = (req.body?.question || "").trim();
+        const documentId = req.body?.documentId || null; // Optional: restrict Q&A to a specific document
 
         if (!question) {
             return res.status(400).json({ message: "Question is required" });
+        }
+
+        if (documentId && !isValidObjectId(documentId)) {
+            return res.status(400).json({ message: "Invalid document ID" });
         }
 
         // Verify user documents
@@ -435,7 +483,8 @@ const askQuestion = async (req, res) => {
         res.status(200).json(result);
     } catch (error) {
         console.error("Ask question error:", error.message);
-        res.status(500).json({ message: error.message || "Failed to process question." });
+        const status = error.statusCode || 500;
+        res.status(status).json({ message: error.message || "Failed to process question." });
     }
 };
 
@@ -445,6 +494,10 @@ const askQuestion = async (req, res) => {
 
 const getDocumentSummary = async (req, res) => {
     try {
+        if (!isValidObjectId(req.params.id)) {
+            return res.status(400).json({ message: "Invalid document ID" });
+        }
+
         const document = await Document.findOne({
             _id: req.params.id,
             uploadedBy: req.user.id
@@ -482,7 +535,8 @@ const getDocumentSummary = async (req, res) => {
         });
     } catch (error) {
         console.error("Document summarization error:", error.message);
-        res.status(500).json({ message: error.message || "Failed to generate document summary." });
+        const status = error.statusCode || 500;
+        res.status(status).json({ message: error.message || "Failed to generate document summary." });
     }
 };
 
@@ -493,7 +547,11 @@ const getDocumentSummary = async (req, res) => {
 // Update/Add/Remove tags for a document
 const updateDocumentTags = async (req, res) => {
     try {
-        const { tags } = req.body;
+        if (!isValidObjectId(req.params.id)) {
+            return res.status(400).json({ message: "Invalid document ID" });
+        }
+
+        const { tags } = req.body || {};
         if (!Array.isArray(tags)) {
             return res.status(400).json({ message: "Tags must be an array of strings" });
         }
@@ -535,6 +593,10 @@ const updateDocumentTags = async (req, res) => {
 // Generate tags on demand via AI
 const autoTagDocument = async (req, res) => {
     try {
+        if (!isValidObjectId(req.params.id)) {
+            return res.status(400).json({ message: "Invalid document ID" });
+        }
+
         const document = await Document.findOne({
             _id: req.params.id,
             uploadedBy: req.user.id
@@ -596,6 +658,148 @@ const getUserTags = async (req, res) => {
     }
 };
 
+/* 
+   GET SIMILAR DOCUMENT RECOMMENDATIONS
+*/
+
+const getSimilarDocuments = async (req, res) => {
+    try {
+        const documentId = req.params.id;
+        if (!isValidObjectId(documentId)) {
+            return res.status(400).json({ message: "Invalid document ID" });
+        }
+
+        // Verify the source document belongs to the logged-in user
+        const targetDoc = await Document.findOne({
+            _id: documentId,
+            uploadedBy: req.user.id
+        });
+
+        if (!targetDoc) {
+            return res.status(404).json({ message: "Document not found" });
+        }
+
+        // Get target document chunk embeddings
+        const targetChunks = await ChunkEmbedding.find({
+            documentId: targetDoc._id,
+            uploadedBy: req.user.id
+        });
+
+        // Fetch all other documents belonging to the user
+        const otherDocs = await Document.find({
+            _id: { $ne: targetDoc._id },
+            uploadedBy: req.user.id
+        });
+
+        if (otherDocs.length === 0) {
+            return res.status(200).json({ recommendations: [] });
+        }
+
+        const recommendations = [];
+
+        // Strategy A: Vector-based similarity using chunk embeddings (if available)
+        if (targetChunks.length > 0) {
+            const targetCentroid = averageVectors(targetChunks.map(c => c.embedding));
+
+            // Fetch other chunks grouped by document
+            const otherChunks = await ChunkEmbedding.find({
+                documentId: { $ne: targetDoc._id },
+                uploadedBy: req.user.id
+            });
+
+            const chunksByDoc = new Map();
+            for (const chunk of otherChunks) {
+                const docIdStr = chunk.documentId.toString();
+                if (!chunksByDoc.has(docIdStr)) {
+                    chunksByDoc.set(docIdStr, []);
+                }
+                chunksByDoc.get(docIdStr).push(chunk.embedding);
+            }
+
+            for (const otherDoc of otherDocs) {
+                const docEmbeddings = chunksByDoc.get(otherDoc._id.toString());
+                if (docEmbeddings && docEmbeddings.length > 0 && targetCentroid) {
+                    const otherCentroid = averageVectors(docEmbeddings);
+                    const similarity = cosineSimilarity(targetCentroid, otherCentroid);
+
+                    // Threshold: keep matches above 35% similarity
+                    if (similarity >= 0.35) {
+                        recommendations.push({
+                            document: otherDoc,
+                            similarityScore: Math.round(similarity * 100) / 100,
+                            matchPercent: Math.round(similarity * 100),
+                            reason: `${Math.round(similarity * 100)}% conceptual similarity`
+                        });
+                    }
+                }
+            }
+        }
+
+        // Strategy B: Tag & text content overlap fallback if vector recommendations are sparse
+        if (recommendations.length < 3) {
+            const targetTags = new Set((targetDoc.tags || []).map(t => t.toLowerCase()));
+            const targetWords = new Set(
+                (targetDoc.extractedText || targetDoc.originalName)
+                    .toLowerCase()
+                    .split(/[\s,._-]+/)
+                    .filter(w => w.length > 4)
+            );
+
+            const existingDocIds = new Set(recommendations.map(r => r.document._id.toString()));
+
+            for (const otherDoc of otherDocs) {
+                if (existingDocIds.has(otherDoc._id.toString())) continue;
+
+                let overlapScore = 0;
+                let overlapReason = "";
+
+                // Check tag intersection
+                if (targetTags.size > 0 && Array.isArray(otherDoc.tags)) {
+                    const commonTags = otherDoc.tags.filter(t => targetTags.has(t.toLowerCase()));
+                    if (commonTags.length > 0) {
+                        overlapScore += commonTags.length * 0.25;
+                        overlapReason = `Shared tags: ${commonTags.join(", ")}`;
+                    }
+                }
+
+                // Check keyword intersection if still no score
+                if (overlapScore === 0 && targetWords.size > 0) {
+                    const otherWords = (otherDoc.extractedText || otherDoc.originalName)
+                        .toLowerCase()
+                        .split(/[\s,._-]+/)
+                        .filter(w => w.length > 4);
+                    const commonWords = otherWords.filter(w => targetWords.has(w));
+                    if (commonWords.length >= 3) {
+                        overlapScore = Math.min(0.5, commonWords.length * 0.05);
+                        overlapReason = "Related topic keywords";
+                    }
+                }
+
+                if (overlapScore > 0) {
+                    recommendations.push({
+                        document: otherDoc,
+                        similarityScore: Math.round(overlapScore * 100) / 100,
+                        matchPercent: Math.round(Math.min(95, overlapScore * 100)),
+                        reason: overlapReason
+                    });
+                }
+            }
+        }
+
+        // Sort descending by similarity
+        recommendations.sort((a, b) => b.similarityScore - a.similarityScore);
+
+        // Return top 4 recommendations
+        res.status(200).json({
+            targetDocumentId: targetDoc._id,
+            recommendations: recommendations.slice(0, 4)
+        });
+    } catch (error) {
+        console.error("Similar documents error:", error.message);
+        res.status(500).json({ message: "Server error calculating document recommendations" });
+    }
+};
+
 module.exports = {
     uploadDocument,
     getDocuments,
@@ -606,5 +810,6 @@ module.exports = {
     getDocumentSummary,
     updateDocumentTags,
     autoTagDocument,
-    getUserTags
+    getUserTags,
+    getSimilarDocuments
 };

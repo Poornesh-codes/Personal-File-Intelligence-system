@@ -5,66 +5,106 @@
 
 const GEMINI_API_URL = "https://generativelanguage.googleapis.com/v1beta";
 
-// Models in order of fallback preference
-const CANDIDATE_MODELS = [
-  "gemini-flash-lite-latest",
-  "gemini-3.8-flash",
-  "gemini-flash-latest",
-  "gemini-pro-latest"
-];
+// Default free-tier compatible model; can be overridden via GEMINI_MODEL env var
+const DEFAULT_GEMINI_MODEL = "gemini-3.1-flash-lite";
+
+class GeminiApiError extends Error {
+  constructor(message, statusCode) {
+    super(message);
+    this.name = "GeminiApiError";
+    this.statusCode = statusCode;
+  }
+}
 
 /**
- * Calls Gemini generateContent with automatic retry and model fallback.
+ * Returns the configured Gemini model name from environment or default.
+ */
+function getConfiguredModel() {
+  return (process.env.GEMINI_MODEL || DEFAULT_GEMINI_MODEL).trim();
+}
+
+/**
+ * Maps Gemini HTTP error statuses to safe, readable client messages.
+ */
+function mapGeminiError(status, apiMessage = "") {
+  if (status === 429) {
+    return new GeminiApiError(
+      "AI usage limit reached for the configured Gemini model. Please try again later or configure another model with available free-tier quota.",
+      429
+    );
+  }
+  if (status === 403) {
+    return new GeminiApiError(
+      "AI service authentication or project permission failed. Please check the backend Gemini API configuration.",
+      403
+    );
+  }
+  if (status === 400 || status === 404) {
+    return new GeminiApiError(
+      "Invalid AI request or unsupported Gemini model configured.",
+      400
+    );
+  }
+  if (status >= 500) {
+    return new GeminiApiError(
+      "The AI service is temporarily unavailable. Please try again in a moment.",
+      503
+    );
+  }
+  return new GeminiApiError(
+    apiMessage ? "AI service error occurred while generating response." : "Failed to generate AI response.",
+    500
+  );
+}
+
+/**
+ * Calls Gemini generateContent using the configured model.
+ * Does not repeatedly retry on zero-quota (429), permission (403), or invalid model (400) errors.
  */
 async function callGeminiGenerate(systemInstruction, promptText) {
   const apiKey = process.env.GEMINI_API_KEY;
   if (!apiKey) {
-    throw new Error("GEMINI_API_KEY is not configured in backend environment.");
+    throw new GeminiApiError("AI service is not configured on the server.", 500);
   }
 
-  let lastError = null;
+  const model = getConfiguredModel();
+  const url = `${GEMINI_API_URL}/models/${model}:generateContent?key=${apiKey}`;
 
-  for (const model of CANDIDATE_MODELS) {
-    try {
-      const url = `${GEMINI_API_URL}/models/${model}:generateContent?key=${apiKey}`;
-
-      const payload = {
-        contents: [
-          {
-            parts: [{ text: `${systemInstruction}\n\n${promptText}` }]
-          }
-        ],
-        generationConfig: {
-          temperature: 0.2, // Low temperature for high factual accuracy
-          maxOutputTokens: 1024,
-        }
-      };
-
-      const response = await fetch(url, {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify(payload)
-      });
-
-      const data = await response.json();
-
-      if (response.ok && data.candidates?.[0]?.content?.parts?.[0]?.text) {
-        return data.candidates[0].content.parts[0].text.trim();
+  const payload = {
+    contents: [
+      {
+        parts: [{ text: `${systemInstruction}\n\n${promptText}` }]
       }
-
-      // If rate limited or unavailable, try next fallback candidate
-      if (response.status === 429 || response.status === 503 || response.status === 404) {
-        lastError = new Error(data.error?.message || `Model ${model} returned HTTP ${response.status}`);
-        continue;
-      }
-
-      throw new Error(data.error?.message || `Gemini API returned status ${response.status}`);
-    } catch (err) {
-      lastError = err;
+    ],
+    generationConfig: {
+      temperature: 0.2, // Low temperature for high factual accuracy
+      maxOutputTokens: 1024
     }
+  };
+
+  let response;
+  try {
+    response = await fetch(url, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(payload)
+    });
+  } catch {
+    throw new GeminiApiError("Could not reach the AI service. Please try again later.", 503);
   }
 
-  throw lastError || new Error("Failed to generate answer from all candidate models.");
+  const data = await response.json().catch(() => ({}));
+
+  if (!response.ok) {
+    throw mapGeminiError(response.status, data.error?.message);
+  }
+
+  const text = data.candidates?.[0]?.content?.parts?.[0]?.text;
+  if (!text) {
+    throw new GeminiApiError("The AI model returned an empty response.", 500);
+  }
+
+  return text.trim();
 }
 
 /**
@@ -75,7 +115,7 @@ async function callGeminiGenerate(systemInstruction, promptText) {
  */
 async function answerQuestionWithContext(question, retrievedChunks) {
   if (!question || !question.trim()) {
-    throw new Error("A valid question is required.");
+    throw new GeminiApiError("A valid question is required.", 400);
   }
 
   // If no relevant chunks were retrieved
@@ -120,5 +160,8 @@ CRITICAL RULES:
 
 module.exports = {
   answerQuestionWithContext,
-  callGeminiGenerate
+  callGeminiGenerate,
+  getConfiguredModel,
+  mapGeminiError,
+  GeminiApiError
 };

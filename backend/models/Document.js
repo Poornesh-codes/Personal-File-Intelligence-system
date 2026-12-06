@@ -59,4 +59,6 @@ const documentSchema = new mongoose.Schema(
   }
 );
 
+documentSchema.index({ uploadedBy: 1, createdAt: -1 });
+
 module.exports = mongoose.model("Document", documentSchema);

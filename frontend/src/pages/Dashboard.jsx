@@ -470,6 +470,7 @@ function Dashboard() {
             document={previewDoc}
             onClose={() => setPreviewDoc(null)}
             onDownload={handleDownload}
+            onSelectDoc={(recDoc) => setPreviewDoc(recDoc)}
           />
         )}
 
