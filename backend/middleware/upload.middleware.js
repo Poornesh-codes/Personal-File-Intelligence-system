@@ -1,8 +1,11 @@
 const multer = require("multer");
 const path = require("path");
 const fs = require("fs");
+const os = require("os");
 
-const uploadDir = path.join(__dirname, "..", "uploads");
+const uploadDir = process.env.VERCEL
+  ? path.join(os.tmpdir(), "uploads")
+  : path.join(__dirname, "..", "uploads");
 
 // Ensure the upload directory exists
 fs.mkdirSync(uploadDir, { recursive: true });

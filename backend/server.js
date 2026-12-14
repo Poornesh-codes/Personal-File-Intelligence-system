@@ -30,6 +30,18 @@ app.use(
 
 app.use(express.json({ limit: "1mb" }));
 
+// Ensure MongoDB is connected in Vercel serverless environments before handling API routes
+if (process.env.VERCEL) {
+  app.use("/api", async (req, res, next) => {
+    try {
+      await connectDB();
+      next();
+    } catch (err) {
+      res.status(500).json({ message: "Database connection failed" });
+    }
+  });
+}
+
 app.use("/api/auth", authRoutes);
 app.use("/api/documents", documentRoutes);
 
