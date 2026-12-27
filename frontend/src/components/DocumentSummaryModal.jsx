@@ -8,6 +8,128 @@ function formatBytes(bytes = 0) {
   return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
 }
 
+function renderInlineMarkdown(text) {
+  const tokens = [];
+  const pattern = /(\*\*[^*]+\*\*|\*[^*]+\*|`[^`]+`)/g;
+  let lastIndex = 0;
+  let match;
+  let keyIdx = 0;
+
+  while ((match = pattern.exec(text)) !== null) {
+    if (match.index > lastIndex) {
+      tokens.push(text.slice(lastIndex, match.index));
+    }
+    const token = match[0];
+    if (token.startsWith("**") && token.endsWith("**")) {
+      tokens.push(<strong key={keyIdx++}>{token.slice(2, -2)}</strong>);
+    } else if (token.startsWith("*") && token.endsWith("*")) {
+      tokens.push(<em key={keyIdx++}>{token.slice(1, -1)}</em>);
+    } else if (token.startsWith("`") && token.endsWith("`")) {
+      tokens.push(<code key={keyIdx++}>{token.slice(1, -1)}</code>);
+    }
+    lastIndex = pattern.lastIndex;
+  }
+
+  if (lastIndex < text.length) {
+    tokens.push(text.slice(lastIndex));
+  }
+
+  return tokens.length > 0 ? tokens : text;
+}
+
+function renderSummaryMarkdown(markdownText) {
+  const lines = markdownText.replace(/\r\n/g, "\n").split("\n");
+  const elements = [];
+  let listType = null;
+  let listItems = [];
+  let paragraphLines = [];
+  let keyIdx = 0;
+
+  const flushParagraph = () => {
+    if (paragraphLines.length === 0) return;
+    const text = paragraphLines.join(" ").trim();
+    if (text) {
+      elements.push(<p key={keyIdx++}>{renderInlineMarkdown(text)}</p>);
+    }
+    paragraphLines = [];
+  };
+
+  const flushList = () => {
+    if (listItems.length === 0) return;
+    if (listType === "ol") {
+      elements.push(
+        <ol key={keyIdx++}>
+          {listItems.map((item, i) => (
+            <li key={i}>{renderInlineMarkdown(item)}</li>
+          ))}
+        </ol>
+      );
+    } else {
+      elements.push(
+        <ul key={keyIdx++}>
+          {listItems.map((item, i) => (
+            <li key={i}>{renderInlineMarkdown(item)}</li>
+          ))}
+        </ul>
+      );
+    }
+    listType = null;
+    listItems = [];
+  };
+
+  for (const rawLine of lines) {
+    const line = rawLine.trim();
+
+    if (!line) {
+      flushParagraph();
+      flushList();
+      continue;
+    }
+
+    const headingMatch = line.match(/^(#{1,4})\s+(.*)$/);
+    if (headingMatch) {
+      flushParagraph();
+      flushList();
+      const level = headingMatch[1].length;
+      const content = renderInlineMarkdown(headingMatch[2].trim());
+      if (level === 1) {
+        elements.push(<h2 key={keyIdx++}>{content}</h2>);
+      } else if (level === 2) {
+        elements.push(<h3 key={keyIdx++}>{content}</h3>);
+      } else {
+        elements.push(<h4 key={keyIdx++}>{content}</h4>);
+      }
+      continue;
+    }
+
+    const ulMatch = line.match(/^[-*•]\s+(.*)$/);
+    if (ulMatch) {
+      flushParagraph();
+      if (listType === "ol") flushList();
+      listType = "ul";
+      listItems.push(ulMatch[1]);
+      continue;
+    }
+
+    const olMatch = line.match(/^\d+\.\s+(.*)$/);
+    if (olMatch) {
+      flushParagraph();
+      if (listType === "ul") flushList();
+      listType = "ol";
+      listItems.push(olMatch[1]);
+      continue;
+    }
+
+    flushList();
+    paragraphLines.push(line);
+  }
+
+  flushParagraph();
+  flushList();
+
+  return elements;
+}
+
 export default function DocumentSummaryModal({ document, onClose, onOpenPreview }) {
   const [summary, setSummary] = useState(document.summary || "");
   const [loading, setLoading] = useState(!document.summary);
@@ -123,19 +245,7 @@ export default function DocumentSummaryModal({ document, onClose, onOpenPreview 
           ) : (
             <div className="fm-summary-content">
               <div className="fm-summary-markdown">
-                {summary.split("\n\n").map((paragraph, pIdx) => {
-                  if (paragraph.startsWith("- ") || paragraph.startsWith("* ")) {
-                    const items = paragraph.split("\n").filter((l) => l.trim().length > 0);
-                    return (
-                      <ul key={pIdx}>
-                        {items.map((it, iIdx) => (
-                          <li key={iIdx}>{it.replace(/^[-*]\s+/, "")}</li>
-                        ))}
-                      </ul>
-                    );
-                  }
-                  return <p key={pIdx}>{paragraph}</p>;
-                })}
+                {renderSummaryMarkdown(summary)}
               </div>
             </div>
           )}

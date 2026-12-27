@@ -1,14 +1,5 @@
 const multer = require("multer");
 const path = require("path");
-const fs = require("fs");
-const os = require("os");
-
-const uploadDir = process.env.VERCEL
-  ? path.join(os.tmpdir(), "uploads")
-  : path.join(__dirname, "..", "uploads");
-
-// Ensure the upload directory exists
-fs.mkdirSync(uploadDir, { recursive: true });
 
 const MAX_FILE_SIZE_BYTES = 10 * 1024 * 1024; // 10 MB
 
@@ -21,21 +12,7 @@ const ALLOWED_MIME_TYPES = [
   "application/octet-stream"
 ];
 
-const storage = multer.diskStorage({
-  destination: function (req, file, cb) {
-    cb(null, uploadDir);
-  },
-
-  filename: function (req, file, cb) {
-    const uniqueName =
-      Date.now() +
-      "-" +
-      Math.round(Math.random() * 1e9) +
-      path.extname(file.originalname).toLowerCase();
-
-    cb(null, uniqueName);
-  }
-});
+const storage = multer.memoryStorage();
 
 const upload = multer({
   storage,

@@ -16,6 +16,7 @@ const {
 const { answerQuestionWithContext } = require("../services/qa.services");
 const { summarizeDocument } = require("../services/summarization.services");
 const { generateDocumentTags } = require("../services/tagging.services");
+const gridfsService = require("../services/gridfs.services");
 
 function cleanupTempFile(filePath) {
     if (filePath && fs.existsSync(filePath)) {
@@ -46,9 +47,8 @@ const uploadDocument = async (req, res) => {
         const file = req.file;
 
         // Validate file signature (magic bytes) to reject spoofed or corrupted files
-        const sigCheck = validateFileSignature(file.path, file.originalname);
+        const sigCheck = validateFileSignature(file.buffer, file.originalname);
         if (!sigCheck.valid) {
-            cleanupTempFile(file.path);
             return res.status(400).json({
                 message: sigCheck.reason || "Invalid or corrupted file."
             });
@@ -58,22 +58,44 @@ const uploadDocument = async (req, res) => {
         let chunks = [];
 
         try {
-            extractedText = await extractText(file.path);
+            extractedText = await extractText(file.buffer, file.originalname);
             chunks = chunkText(extractedText);
         } catch (extractErr) {
             console.warn("Text extraction warning:", extractErr.message);
         }
 
-        const document = await Document.create({
-            originalName: file.originalname,
-            fileName: file.filename,
-            filePath: file.path,
-            fileType: file.mimetype,
-            fileSize: file.size,
-            uploadedBy: req.user.id,
-            extractedText,
-            chunks
+        const storedFileName =
+            Date.now() +
+            "-" +
+            Math.round(Math.random() * 1e9) +
+            path.extname(file.originalname).toLowerCase();
+
+        const gridfsFileId = await gridfsService.uploadBufferToGridFS(file.buffer, {
+            filename: storedFileName,
+            contentType: file.mimetype,
+            metadata: {
+                originalName: file.originalname,
+                uploadedBy: req.user.id
+            }
         });
+
+        let document;
+        try {
+            document = await Document.create({
+                originalName: file.originalname,
+                fileName: storedFileName,
+                filePath: "",
+                gridfsFileId,
+                fileType: file.mimetype,
+                fileSize: file.size,
+                uploadedBy: req.user.id,
+                extractedText,
+                chunks
+            });
+        } catch (dbErr) {
+            await gridfsService.deleteFromGridFS(gridfsFileId).catch(() => {});
+            throw dbErr;
+        }
 
         // Generate automatic tags if text is extracted
         if (extractedText && extractedText.trim().length > 0 && process.env.GEMINI_API_KEY) {
@@ -299,9 +321,40 @@ const getDocumentFile = async (req, res) => {
             });
         }
 
-        const filePath = path.resolve(document.filePath);
+        // Primary storage: MongoDB GridFS
+        if (document.gridfsFileId) {
+            if (document.fileType) {
+                res.setHeader("Content-Type", document.fileType);
+            }
 
-        if (!fs.existsSync(filePath)) {
+            const dispositionType = req.query.download === "true" ? "attachment" : "inline";
+            res.setHeader(
+                "Content-Disposition",
+                `${dispositionType}; filename="${encodeURIComponent(document.originalName)}"`
+            );
+
+            const downloadStream = gridfsService.openGridFSDownloadStream(document.gridfsFileId);
+            downloadStream.on("error", (streamErr) => {
+                console.error("GridFS download stream error:", streamErr.message);
+                if (!res.headersSent) {
+                    const status = /FileNotFound/i.test(streamErr.message) ? 404 : 500;
+                    res.status(status).json({
+                        message: status === 404
+                            ? "Document file is missing from storage"
+                            : "Failed to read document from storage"
+                    });
+                } else {
+                    res.end();
+                }
+            });
+
+            return downloadStream.pipe(res);
+        }
+
+        // Legacy fallback: local disk storage
+        const filePath = document.filePath ? path.resolve(document.filePath) : "";
+
+        if (!filePath || !fs.existsSync(filePath)) {
             return res.status(404).json({
                 message: "Document file is missing from storage"
             });
@@ -353,8 +406,10 @@ const deleteDocument = async (req, res) => {
             });
         }
 
-        // Delete the actual file
-        if (fs.existsSync(document.filePath)) {
+        // Delete the actual file from GridFS or legacy local disk
+        if (document.gridfsFileId) {
+            await gridfsService.deleteFromGridFS(document.gridfsFileId);
+        } else if (document.filePath && fs.existsSync(document.filePath)) {
             fs.unlinkSync(document.filePath);
         }
 

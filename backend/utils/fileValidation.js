@@ -5,24 +5,32 @@ const path = require("path");
  * Validates that a file's magic bytes / signature match its declared extension.
  * Prevents spoofed extensions (e.g., an executable renamed to .pdf).
  *
- * @param {string} filePath
+ * @param {string|Buffer} filePathOrBuffer
  * @param {string} originalName
  * @returns {{ valid: boolean, reason?: string }}
  */
-function validateFileSignature(filePath, originalName) {
+function validateFileSignature(filePathOrBuffer, originalName) {
   const ext = path.extname(originalName || "").toLowerCase();
 
   let fd;
   try {
-    const stats = fs.statSync(filePath);
-    if (stats.size === 0) {
-      return { valid: false, reason: "Uploaded file is empty." };
-    }
+    let buffer;
+    if (Buffer.isBuffer(filePathOrBuffer)) {
+      if (filePathOrBuffer.length === 0) {
+        return { valid: false, reason: "Uploaded file is empty." };
+      }
+      buffer = filePathOrBuffer.subarray(0, Math.min(512, filePathOrBuffer.length));
+    } else {
+      const stats = fs.statSync(filePathOrBuffer);
+      if (stats.size === 0) {
+        return { valid: false, reason: "Uploaded file is empty." };
+      }
 
-    const bytesToRead = Math.min(512, stats.size);
-    const buffer = Buffer.alloc(bytesToRead);
-    fd = fs.openSync(filePath, "r");
-    fs.readSync(fd, buffer, 0, bytesToRead, 0);
+      const bytesToRead = Math.min(512, stats.size);
+      buffer = Buffer.alloc(bytesToRead);
+      fd = fs.openSync(filePathOrBuffer, "r");
+      fs.readSync(fd, buffer, 0, bytesToRead, 0);
+    }
 
     if (ext === ".pdf") {
       // PDF files start with %PDF-

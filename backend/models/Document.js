@@ -15,7 +15,13 @@ const documentSchema = new mongoose.Schema(
 
     filePath: {
       type: String,
-      required: true
+      required: false,
+      default: ""
+    },
+
+    gridfsFileId: {
+      type: mongoose.Schema.Types.ObjectId,
+      default: null
     },
 
     fileType: {

@@ -1,7 +1,7 @@
 const { describe, it, before, after, beforeEach } = require("node:test");
 const assert = require("node:assert/strict");
 const http = require("node:http");
-const { Duplex } = require("node:stream");
+const { Duplex, Readable } = require("node:stream");
 const fs = require("node:fs");
 const mongoose = require("mongoose");
 
@@ -12,6 +12,7 @@ process.env.GEMINI_MODEL = "gemini-3.8-flash";
 const User = require("../models/User");
 const Document = require("../models/Document");
 const ChunkEmbedding = require("../models/ChunkEmbedding");
+const gridfsService = require("../services/gridfs.services");
 const app = require("../server");
 
 /**
@@ -105,6 +106,7 @@ describe("FileMind API Integration Tests", () => {
   let usersStore = [];
   let docsStore = [];
   let embeddingsStore = [];
+  let gridfsStore = new Map();
   const createdFiles = [];
   const originalFetch = global.fetch;
 
@@ -208,6 +210,26 @@ describe("FileMind API Integration Tests", () => {
     stubMethod(ChunkEmbedding, "deleteMany", async (query) => {
       embeddingsStore = embeddingsStore.filter((e) => String(e.documentId) !== String(query.documentId));
       return { deletedCount: 1 };
+    });
+
+    stubMethod(gridfsService, "uploadBufferToGridFS", async (buffer, options) => {
+      const id = new mongoose.Types.ObjectId();
+      gridfsStore.set(String(id), { buffer: Buffer.from(buffer), ...options });
+      return id;
+    });
+
+    stubMethod(gridfsService, "openGridFSDownloadStream", (fileId) => {
+      const entry = gridfsStore.get(String(fileId));
+      if (!entry) {
+        const stream = new Readable({ read() {} });
+        process.nextTick(() => stream.destroy(new Error("FileNotFound: missing")));
+        return stream;
+      }
+      return Readable.from(entry.buffer);
+    });
+
+    stubMethod(gridfsService, "deleteFromGridFS", async (fileId) => {
+      gridfsStore.delete(String(fileId));
     });
 
     // Mock external Gemini HTTP calls
@@ -440,7 +462,16 @@ describe("FileMind API Integration Tests", () => {
     });
     assert.equal(badIdRes.status, 400);
 
-    // 10. Alice deletes her own document and embeddings are cleaned up
+    // 10. Alice downloads her own file from GridFS, then deletes it
+    const downloadRes = await invokeApp(app, {
+      method: "GET",
+      url: `/api/documents/${docId}/file`,
+      headers: { Authorization: `Bearer ${tokenA}` }
+    });
+    assert.equal(downloadRes.status, 200);
+    assert.match(downloadRes.text, /Object-oriented programming/);
+    assert.equal(gridfsStore.size, 1);
+
     const delRes = await invokeApp(app, {
       method: "DELETE",
       url: `/api/documents/${docId}`,
@@ -449,5 +480,6 @@ describe("FileMind API Integration Tests", () => {
     assert.equal(delRes.status, 200);
     assert.equal(docsStore.length, 0);
     assert.equal(embeddingsStore.length, 0);
+    assert.equal(gridfsStore.size, 0);
   });
 });
